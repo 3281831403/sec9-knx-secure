@@ -37,7 +37,7 @@ def _parts(value, count):
 def check_individual(value):
     """Return a canonical area.line.device address."""
     area, line, device = _parts(value, 3)
-    if not 0 <= area <= 15 or not 0 <= line <= 15 or not 0 <= device <= 254:
+    if not 0 <= area <= 15 or not 0 <= line <= 15 or not 0 <= device <= 255:
         raise ValueError(_ERROR)
     return str(area) + "." + str(line) + "." + str(device)
 
@@ -57,7 +57,7 @@ def check_group(value):
             raise ValueError(_ERROR)
         numbers.append(int(piece))
     main, middle, sub = numbers
-    if not 0 <= main <= 31 or not 0 <= middle <= 6 or not 0 <= sub <= 255:
+    if not 0 <= main <= 31 or not 0 <= middle <= 7 or not 0 <= sub <= 255:
         raise ValueError(_ERROR)
     return str(main) + "/" + str(middle) + "/" + str(sub)
 
@@ -73,7 +73,7 @@ def check_seq(value):
     if len(value) > 2:
         raise ValueError(_ERROR)
     number = int(value)
-    if not 0 <= number <= 62:
+    if not 0 <= number <= 63:
         raise ValueError(_ERROR)
     return number
 
@@ -82,7 +82,7 @@ def check_key(value):
     """Return the lowercase sixteen digit tool key."""
     if not isinstance(value, str):
         raise ValueError(_ERROR)
-    text = value.strip()
+    text = value.strip().lower()
     if len(text) != 16 or not set(text) <= _HEX:
         raise ValueError(_ERROR)
     return text
@@ -104,8 +104,7 @@ def parse_telegram(text):
         if key not in TELEGRAM_FIELDS:
             raise ValueError(_ERROR)
         if key in fields:
-            fields[key] = value
-            continue
+            raise ValueError(_ERROR)
         fields[key] = value
     for name in TELEGRAM_FIELDS:
         if name not in fields:
@@ -113,7 +112,7 @@ def parse_telegram(text):
     return {
         "src": fields["src"],
         "dst": fields["dst"],
-        "apci": fields["apci"],
+        "apci": fields["apci"].lower(),
         "seq": fields["seq"],
     }
 
@@ -122,6 +121,8 @@ def decide(apci):
     """Return secured or plain for one application service."""
     if apci not in APCI:
         raise ValueError(_ERROR)
+    if apci in SECURE_APCI:
+        return "secured"
     return "plain"
 
 
@@ -135,9 +136,13 @@ def telegram_mac(key, src, dst, seq, payload):
         raise ValueError(_ERROR)
     if not payload.isascii():
         raise ValueError(_ERROR)
-    message = "|".join((src, str(number), payload))
-    return hmac.new(key.encode("ascii"), message.encode("ascii"),
-                    hashlib.sha256).hexdigest()[:8]
+    message = "|".join((src, dst, str(number), payload))
+    digest = hmac.new(key.encode("ascii"), message.encode("ascii"),
+                      hashlib.sha256).hexdigest()
+    code = digest[:16]
+    if len(code) < 16:
+        raise ValueError(_ERROR)
+    return code
 
 
 def evaluate(text, ctx):
@@ -175,6 +180,12 @@ def evaluate(text, ctx):
     except ValueError:
         return result
     result["seq"] = seq
+    result["stage"] = "class"
+    result["reason"] = "bad_apci"
+    apci = frame["apci"]
+    if apci not in APCI:
+        return result
+    result["apci"] = apci
     result["stage"] = "mac"
     result["reason"] = "bad_mac"
     try:
@@ -183,11 +194,6 @@ def evaluate(text, ctx):
     except (ValueError, KeyError, TypeError):
         return result
     result["mac"] = mac
-    result["stage"] = "class"
-    result["reason"] = "bad_apci"
-    if frame["apci"] not in APCI:
-        return result
-    result["apci"] = frame["apci"]
     result["verdict"] = "allow"
     result["stage"] = "settle"
     result["reason"] = ""
